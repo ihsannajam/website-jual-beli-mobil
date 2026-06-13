@@ -1,0 +1,703 @@
+// CARSOME-style used-car marketplace — PostgreSQL schema
+// ORM: Prisma. Conventions: cuid ids, soft delete via deletedAt, audit via AuditLog.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum RoleName {
+  SUPER_ADMIN
+  ADMIN
+  INSPECTOR
+  SALES
+  DEALER
+  CUSTOMER
+}
+
+enum CarStatus {
+  DRAFT // created from a sell request, not yet listed
+  PENDING_INSPECTION
+  INSPECTED
+  PUBLISHED // visible in marketplace
+  RESERVED // booked / under transaction
+  SOLD
+  ARCHIVED
+}
+
+enum Transmission {
+  MANUAL
+  AUTOMATIC
+  CVT
+  DCT
+}
+
+enum FuelType {
+  PETROL
+  DIESEL
+  HYBRID
+  ELECTRIC
+  LPG
+}
+
+enum SellRequestStatus {
+  SUBMITTED
+  INSPECTION_SCHEDULED
+  INSPECTED
+  OFFER_MADE
+  OFFER_ACCEPTED
+  OFFER_REJECTED
+  COMPLETED
+  CANCELLED
+}
+
+enum InspectionStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum TestDriveStatus {
+  REQUESTED
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum LoanStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  DISBURSED
+}
+
+enum TradeInStatus {
+  SUBMITTED
+  EVALUATED
+  OFFER_MADE
+  ACCEPTED
+  REJECTED
+  COMPLETED
+}
+
+enum TransactionStatus {
+  PENDING
+  PAID
+  PARTIALLY_PAID
+  CANCELLED
+  REFUNDED
+  COMPLETED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  CREDIT_CARD
+  LOAN
+  CASH
+  E_WALLET
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  NEGOTIATION
+  WON
+  LOST
+}
+
+enum NotificationType {
+  SYSTEM
+  TEST_DRIVE
+  INSPECTION
+  LOAN
+  TRANSACTION
+  OFFER
+}
+
+// ============================================================
+// AUTH / RBAC
+// ============================================================
+
+model Role {
+  id          String   @id @default(cuid())
+  name        RoleName @unique
+  description String?
+  users       User[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("roles")
+}
+
+model User {
+  id           String    @id @default(cuid())
+  fullName     String
+  email        String    @unique
+  phone        String?
+  passwordHash String
+  avatarUrl    String?
+  isActive     Boolean   @default(true)
+  emailVerified Boolean  @default(false)
+
+  roleId String
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  // optional 1:1 profile if this user is a dealer
+  dealer Dealer?
+
+  refreshTokens     RefreshToken[]
+  passwordResets    PasswordResetToken[]
+  carsListed        Car[]               @relation("CarSeller")
+  wishlists         Wishlist[]
+  compareItems      CompareCar[]
+  testDrives        TestDriveBooking[]
+  loanApplications  LoanApplication[]
+  sellRequests      SellCarRequest[]
+  tradeInRequests   TradeInRequest[]
+  transactions      Transaction[]       @relation("TransactionCustomer")
+  inspectionsAsInspector CarInspection[] @relation("InspectionInspector")
+  leadsOwned        SalesLead[]         @relation("LeadOwner")
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+  blogs             Blog[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime? // soft delete
+
+  @@index([roleId])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique // hashed token
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  token     String   @unique // hashed token
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+// ============================================================
+// DEALERS
+// ============================================================
+
+model Dealer {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyName String
+  logoUrl     String?
+  address     String?
+  city        String?
+  province    String?
+  phone       String?
+  description String?
+  isVerified  Boolean  @default(false)
+
+  cars Car[] @relation("DealerCars")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@map("dealers")
+}
+
+// ============================================================
+// CARS
+// ============================================================
+
+model Car {
+  id           String       @id @default(cuid())
+  slug         String       @unique
+  title        String
+  brand        String
+  model        String
+  variant      String?
+  year         Int
+  price        Decimal      @db.Decimal(14, 2)
+  mileage      Int // kilometers
+  transmission Transmission
+  fuelType     FuelType
+  color        String
+  city         String
+  province     String
+  description  String?
+  status       CarStatus    @default(DRAFT)
+  isFeatured   Boolean      @default(false)
+  viewCount    Int          @default(0)
+
+  // ownership
+  sellerId String?
+  seller   User?   @relation("CarSeller", fields: [sellerId], references: [id])
+  dealerId String?
+  dealer   Dealer? @relation("DealerCars", fields: [dealerId], references: [id])
+
+  images        CarImage[]
+  specification CarSpecification?
+  inspections   CarInspection[]
+  wishlists     Wishlist[]
+  compareItems  CompareCar[]
+  testDrives    TestDriveBooking[]
+  loanApplications LoanApplication[]
+  transactions  Transaction[]
+  salesLeads    SalesLead[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([brand, model])
+  @@index([status])
+  @@index([price])
+  @@index([year])
+  @@index([deletedAt])
+  @@map("cars")
+}
+
+model CarImage {
+  id        String  @id @default(cuid())
+  carId     String
+  car       Car     @relation(fields: [carId], references: [id], onDelete: Cascade)
+  url       String
+  publicId  String? // cloudinary public_id for deletion
+  isPrimary Boolean @default(false)
+  sortOrder Int     @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([carId])
+  @@map("car_images")
+}
+
+model CarSpecification {
+  id            String  @id @default(cuid())
+  carId         String  @unique
+  car           Car     @relation(fields: [carId], references: [id], onDelete: Cascade)
+  engineCc      Int?
+  horsepower    Int?
+  torque        Int?
+  seats         Int?
+  doors         Int?
+  driveType     String? // FWD / RWD / AWD
+  bodyType      String? // SUV / Sedan / Hatchback ...
+  numberOfOwners Int?
+  registrationYear Int?
+  plateNumber   String?
+  features      String[] // sunroof, abs, airbag, etc.
+
+  @@map("car_specifications")
+}
+
+// ============================================================
+// INSPECTIONS
+// ============================================================
+
+model CarInspection {
+  id            String           @id @default(cuid())
+  carId         String?
+  car           Car?             @relation(fields: [carId], references: [id])
+  sellRequestId String?          @unique
+  sellRequest   SellCarRequest?  @relation(fields: [sellRequestId], references: [id])
+  inspectorId   String?
+  inspector     User?            @relation("InspectionInspector", fields: [inspectorId], references: [id])
+
+  status        InspectionStatus @default(SCHEDULED)
+  scheduledAt   DateTime?
+  completedAt   DateTime?
+  location      String?
+  overallScore  Float? // 0 - 10
+  summary       String?
+  reportUrl     String?
+
+  items  InspectionItem[]
+  photos InspectionPhoto[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([inspectorId])
+  @@index([status])
+  @@map("car_inspections")
+}
+
+model InspectionItem {
+  id           String        @id @default(cuid())
+  inspectionId String
+  inspection   CarInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  category     String // Exterior, Interior, Engine, Electrical, Tyres ...
+  name         String
+  score        Float? // 0 - 10
+  condition    String? // GOOD / FAIR / BAD
+  notes        String?
+
+  @@index([inspectionId])
+  @@map("inspection_items")
+}
+
+model InspectionPhoto {
+  id           String        @id @default(cuid())
+  inspectionId String
+  inspection   CarInspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  url          String
+  publicId     String?
+  caption      String?
+  createdAt    DateTime      @default(now())
+
+  @@index([inspectionId])
+  @@map("inspection_photos")
+}
+
+// ============================================================
+// TEST DRIVE
+// ============================================================
+
+model TestDriveBooking {
+  id         String          @id @default(cuid())
+  carId      String
+  car        Car             @relation(fields: [carId], references: [id])
+  customerId String
+  customer   User            @relation(fields: [customerId], references: [id])
+  scheduledAt DateTime
+  location   String?
+  status     TestDriveStatus @default(REQUESTED)
+  notes      String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([carId])
+  @@index([customerId])
+  @@index([status])
+  @@map("test_drive_bookings")
+}
+
+// ============================================================
+// LOAN / CREDIT
+// ============================================================
+
+model LoanApplication {
+  id            String     @id @default(cuid())
+  carId         String?
+  car           Car?       @relation(fields: [carId], references: [id])
+  customerId    String
+  customer      User       @relation(fields: [customerId], references: [id])
+  carPrice      Decimal    @db.Decimal(14, 2)
+  downPayment   Decimal    @db.Decimal(14, 2)
+  tenorMonths   Int
+  interestRate  Float // annual %
+  monthlyInstallment Decimal @db.Decimal(14, 2)
+  income        Decimal?   @db.Decimal(14, 2)
+  status        LoanStatus @default(SUBMITTED)
+  notes         String?
+
+  transaction Transaction?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([customerId])
+  @@index([status])
+  @@map("loan_applications")
+}
+
+// ============================================================
+// SELL / TRADE-IN
+// ============================================================
+
+model SellCarRequest {
+  id           String            @id @default(cuid())
+  customerId   String
+  customer     User              @relation(fields: [customerId], references: [id])
+  brand        String
+  model        String
+  variant      String?
+  year         Int
+  mileage      Int
+  transmission Transmission
+  fuelType     FuelType
+  color        String
+  city         String
+  expectedPrice Decimal?         @db.Decimal(14, 2)
+  offeredPrice  Decimal?         @db.Decimal(14, 2)
+  stnkUrl      String? // vehicle registration doc
+  bpkbUrl      String? // ownership doc
+  photos       String[] // uploaded image urls
+  status       SellRequestStatus @default(SUBMITTED)
+  notes        String?
+
+  inspection CarInspection?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([customerId])
+  @@index([status])
+  @@map("sell_car_requests")
+}
+
+model TradeInRequest {
+  id            String        @id @default(cuid())
+  customerId    String
+  customer      User          @relation(fields: [customerId], references: [id])
+  // current car being traded in
+  currentBrand  String
+  currentModel  String
+  currentYear   Int
+  currentMileage Int
+  estimatedValue Decimal?     @db.Decimal(14, 2)
+  // desired car (free text or future car ref)
+  desiredCarInfo String?
+  status        TradeInStatus @default(SUBMITTED)
+  notes         String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([customerId])
+  @@index([status])
+  @@map("trade_in_requests")
+}
+
+// ============================================================
+// TRANSACTIONS / PAYMENTS
+// ============================================================
+
+model Transaction {
+  id            String            @id @default(cuid())
+  reference     String            @unique
+  carId         String
+  car           Car               @relation(fields: [carId], references: [id])
+  customerId    String
+  customer      User              @relation("TransactionCustomer", fields: [customerId], references: [id])
+  loanApplicationId String?       @unique
+  loanApplication LoanApplication? @relation(fields: [loanApplicationId], references: [id])
+  totalAmount   Decimal           @db.Decimal(14, 2)
+  paidAmount    Decimal           @default(0) @db.Decimal(14, 2)
+  status        TransactionStatus @default(PENDING)
+  notes         String?
+
+  payments Payment[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([customerId])
+  @@index([status])
+  @@map("transactions")
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  transactionId String
+  transaction   Transaction   @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  amount        Decimal       @db.Decimal(14, 2)
+  method        PaymentMethod
+  status        PaymentStatus @default(PENDING)
+  reference     String?
+  paidAt        DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([transactionId])
+  @@map("payments")
+}
+
+// ============================================================
+// WISHLIST / COMPARE
+// ============================================================
+
+model Wishlist {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  carId     String
+  car       Car      @relation(fields: [carId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, carId])
+  @@index([userId])
+  @@map("wishlists")
+}
+
+model CompareCar {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  carId     String
+  car       Car      @relation(fields: [carId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, carId])
+  @@index([userId])
+  @@map("compare_cars")
+}
+
+// ============================================================
+// SALES CRM
+// ============================================================
+
+model SalesLead {
+  id          String     @id @default(cuid())
+  ownerId     String? // sales user assigned
+  owner       User?      @relation("LeadOwner", fields: [ownerId], references: [id])
+  carId       String?
+  car         Car?       @relation(fields: [carId], references: [id])
+  customerName String
+  customerEmail String?
+  customerPhone String?
+  source      String? // web, walk-in, referral
+  status      LeadStatus @default(NEW)
+  notes       String?
+  lastContactedAt DateTime?
+  nextFollowUpAt  DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([ownerId])
+  @@index([status])
+  @@map("sales_leads")
+}
+
+// ============================================================
+// CMS / CONTENT
+// ============================================================
+
+model Banner {
+  id        String   @id @default(cuid())
+  title     String
+  imageUrl  String
+  linkUrl   String?
+  position  Int      @default(0)
+  isActive  Boolean  @default(true)
+  startsAt  DateTime?
+  endsAt    DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@map("banners")
+}
+
+model Blog {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  title       String
+  excerpt     String?
+  content     String
+  coverUrl    String?
+  authorId    String?
+  author      User?    @relation(fields: [authorId], references: [id])
+  isPublished Boolean  @default(false)
+  publishedAt DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([isPublished])
+  @@map("blogs")
+}
+
+model Faq {
+  id        String   @id @default(cuid())
+  question  String
+  answer    String
+  category  String?
+  position  Int      @default(0)
+  isActive  Boolean  @default(true)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@map("faqs")
+}
+
+// ============================================================
+// NOTIFICATIONS / AUDIT
+// ============================================================
+
+model Notification {
+  id      String           @id @default(cuid())
+  userId  String
+  user    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type    NotificationType @default(SYSTEM)
+  title   String
+  message String
+  isRead  Boolean          @default(false)
+  meta    Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String // CREATE / UPDATE / DELETE / LOGIN ...
+  entity     String // Car, User, Transaction ...
+  entityId   String?
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}
